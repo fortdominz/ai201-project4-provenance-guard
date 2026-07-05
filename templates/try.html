@@ -74,6 +74,19 @@ button.go:hover:not(:disabled){filter:brightness(1.07)}
 .sbadge{flex:none;width:52px;text-align:center;font-family:var(--font-mono);font-weight:700;font-size:.78rem;
   color:#0A0616;border-radius:7px;padding:4px 0}
 .stext{color:var(--text-2);font-size:.92rem}
+.idbar{font-family:var(--font-mono);font-size:.74rem;color:var(--text-3);margin:14px 0 4px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.idbar code{color:var(--text-2)}
+.cbtn{font-family:var(--font-mono);font-size:.7rem;color:var(--accent-bright);background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:4px 9px;cursor:pointer}
+.cbtn:hover{border-color:var(--border-strong)}
+.appeal-zone{margin-top:20px;padding-top:18px;border-top:1px solid var(--border)}
+.appeal-btn{font-family:var(--font-mono);font-size:.8rem;color:var(--amber);background:rgba(245,181,75,.08);border:1px solid rgba(245,181,75,.32);border-radius:11px;padding:10px 16px;cursor:pointer}
+.appeal-btn:hover{background:rgba(245,181,75,.14)}
+.appeal-form{margin-top:12px}
+.appeal-reason{width:100%;min-height:80px;resize:vertical;background:#0c0e15;border:1px solid var(--border);border-radius:11px;color:var(--text);font-family:var(--font-body);font-size:.92rem;padding:12px}
+.appeal-reason:focus{outline:2px solid var(--amber);outline-offset:1px;border-color:transparent}
+.appeal-submit{margin-top:10px;font-family:var(--font-display);font-weight:600;font-size:.86rem;color:#0A0616;cursor:pointer;padding:10px 20px;border:none;border-radius:11px;background:linear-gradient(135deg,var(--amber),#e0954b)}
+.appeal-submit:disabled{opacity:.6;cursor:default}
+.appeal-ok{margin-top:12px;color:var(--emerald);font-size:.9rem;background:rgba(52,216,160,.08);border:1px solid rgba(52,216,160,.3);border-radius:11px;padding:12px}
 </style>
 </head>
 <body>
@@ -144,9 +157,19 @@ button.go:hover:not(:disabled){filter:brightness(1.07)}
           <span>${d.n_sentences} sentence(s)</span>
           ${prov}
         </div>
+        <div class="idbar">content_id <code>${esc(d.content_id)}</code>
+          <button class="cbtn" data-id="${esc(d.content_id)}">copy</button></div>
         <div class="chips">${chips}</div>
         <div class="sect-label">Per-sentence breakdown &nbsp;(higher = more AI-like)</div>
         <div class="sents">${sents}</div>
+        <div class="appeal-zone" data-cid="${esc(d.content_id)}">
+          <button class="appeal-btn">⚖ Appeal this classification</button>
+          <div class="appeal-form" hidden>
+            <textarea class="appeal-reason" placeholder="Why do you believe this is wrong? e.g. I wrote this myself from personal experience."></textarea>
+            <button class="appeal-submit">Submit appeal</button>
+          </div>
+          <div class="appeal-out"></div>
+        </div>
       </div>`;
   }
 
@@ -170,6 +193,41 @@ button.go:hover:not(:disabled){filter:brightness(1.07)}
 
   go.addEventListener("click", analyze);
   $("#text").addEventListener("keydown", e => { if((e.ctrlKey||e.metaKey) && e.key==="Enter") analyze(); });
+
+  // Delegated handlers for copy + appeal (result HTML is rendered dynamically).
+  out.addEventListener("click", async (e) => {
+    const t = e.target;
+    if (t.classList.contains("cbtn")) {
+      if (navigator.clipboard) navigator.clipboard.writeText(t.dataset.id);
+      t.textContent = "copied"; setTimeout(() => { t.textContent = "copy"; }, 1200);
+    }
+    if (t.classList.contains("appeal-btn")) {
+      t.parentElement.querySelector(".appeal-form").hidden = false;
+      t.style.display = "none";
+      t.parentElement.querySelector(".appeal-reason").focus();
+    }
+    if (t.classList.contains("appeal-submit")) {
+      const zone = t.closest(".appeal-zone");
+      const reason = zone.querySelector(".appeal-reason").value.trim();
+      const outEl = zone.querySelector(".appeal-out");
+      if (!reason) { outEl.innerHTML = '<div class="err">Enter a reason for the appeal.</div>'; return; }
+      t.disabled = true; t.textContent = "Submitting…";
+      try {
+        const r = await fetch("/appeal", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content_id: zone.dataset.cid, creator_reasoning: reason })
+        });
+        const d = await r.json();
+        if (!r.ok) { outEl.innerHTML = `<div class="err">${esc(d.error || "appeal failed")}</div>`; }
+        else {
+          outEl.innerHTML = `<div class="appeal-ok">✓ Appeal received — status is now <b>${esc(d.status)}</b>. A human reviewer will take a look, and it's logged alongside the original decision.</div>`;
+          zone.querySelector(".appeal-form").hidden = true;
+        }
+      } catch (err) {
+        outEl.innerHTML = `<div class="err">Request failed: ${esc(String(err))}</div>`;
+      } finally { t.disabled = false; t.textContent = "Submit appeal"; }
+    }
+  });
 })();
 </script>
 </body>
