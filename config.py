@@ -45,10 +45,10 @@ IMAGE_WEIGHTS = {
 #
 # The band is DELIBERATELY ASYMMETRIC. On a writing platform a false positive
 # (calling a human's work AI) is worse than a false negative, so we demand
-# stronger evidence to say "AI" (>= 0.70) than to say "human" (<= 0.40). The wide
-# 0.40-0.70 middle resolves to "uncertain", which errs toward NOT accusing a human.
-AI_THRESHOLD = 0.70       # p_ai must be >= this to be called "likely_ai"
-HUMAN_THRESHOLD = 0.40    # p_ai must be <= this to be called "likely_human"
+# stronger evidence to say "AI" (>= 0.75) than to say "human" (<= 0.35). The wide
+# 0.35-0.75 middle resolves to "uncertain", which errs toward NOT accusing a human.
+AI_THRESHOLD = 0.75       # p_ai must be >= this to be called "likely_ai"
+HUMAN_THRESHOLD = 0.35    # p_ai must be <= this to be called "likely_human"
 
 # If the individual signals disagree by more than this, we refuse to pick a side
 # and return "uncertain" regardless of the average. This is honest uncertainty.
@@ -58,13 +58,24 @@ DISAGREEMENT_THRESHOLD = 0.45
 CONFIDENCE_HIGH = 0.66
 CONFIDENCE_MODERATE = 0.40
 
+# The human label only upgrades "likely" -> "highly likely" at/above this
+# confidence, so the wording never overstates a low-confidence human verdict.
+HUMAN_STRONG_LABEL_CONFIDENCE = 0.85
+
 # --- Rate limiting ------------------------------------------------------------
 # Reasoning lives in the README. Short version: a real creator submits a handful
-# of pieces a day, so 10/min + 100/day is generous for a human but throttles a
+# of pieces a day, so 10/min + 500/day is generous for a human but throttles a
 # script trying to probe or flood the classifier (each call costs a Groq request).
-SUBMIT_RATE_LIMITS = "10 per minute;100 per day"
+SUBMIT_RATE_LIMITS = "10 per minute;500 per day"
 APPEAL_RATE_LIMITS = "5 per minute;50 per day"
 RATE_LIMIT_STORAGE = "memory://"
+
+# --- Submission size limit ----------------------------------------------------
+# The detection signals are calibrated for short creative pieces (a poem, an
+# excerpt, a blog post), and an unbounded input would let a single request burn a
+# large number of Groq tokens. ~1000 words is a generous ceiling for one
+# submission; anything longer is rejected with a 400.
+MAX_WORD_COUNT = 1000
 
 # --- Provenance certificate (stretch) -----------------------------------------
 CERT_VALIDITY_DAYS = 90

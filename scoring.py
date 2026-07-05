@@ -10,7 +10,7 @@ Design decisions (the interesting part of the project):
    "uncertain" no matter what -- rather than splitting the difference and
    pretending we know.
 
-3. Attribution uses an ASYMMETRIC band (AI needs >= 0.70, human needs <= 0.40).
+3. Attribution uses an ASYMMETRIC band (AI needs >= 0.75, human needs <= 0.35).
    The wide middle protects human creators from false accusations.
 
 4. `confidence` = how sure we are of the verdict, in [0,1]. It is

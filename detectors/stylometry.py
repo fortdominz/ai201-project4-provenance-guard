@@ -18,16 +18,13 @@ not have enough text to be trustworthy.
 import re
 import statistics
 
-_SENTENCE_SPLIT = re.compile(r"[.!?]+")
+from text_utils import split_sentences
+
 _WORD = re.compile(r"[A-Za-z']+")
 
 
-def _sentences(text: str):
-    return [s.strip() for s in _SENTENCE_SPLIT.split(text) if s.strip()]
-
-
 def analyze_stylometry(text: str) -> dict:
-    sentences = _sentences(text)
+    sentences = split_sentences(text)
     words = _WORD.findall(text.lower())
     n_tokens = len(words)
 

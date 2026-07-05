@@ -68,3 +68,19 @@ def analyze_lexical(text: str) -> dict:
 
     score = min(0.95, max(0.05, score))
     return {"signal": "lexical", "score": round(score, 3), "metrics": metrics}
+
+
+def analyze_lexical_sentences(sentences: list) -> dict:
+    """Score each sentence's word-choice individually, then average. Also reports
+    the whole-text metric counts (for the audit view)."""
+    if not sentences:
+        return {"signal": "lexical", "score": 0.5, "per_sentence": [], "metrics": {}}
+    per = [analyze_lexical(s)["score"] for s in sentences]
+    avg = sum(per) / len(per)
+    whole_metrics = analyze_lexical(" ".join(sentences))["metrics"]
+    return {
+        "signal": "lexical",
+        "score": round(avg, 3),
+        "per_sentence": [round(s, 3) for s in per],
+        "metrics": whole_metrics,
+    }

@@ -21,7 +21,9 @@ import db
 import audit
 import certificates
 import pipeline
-from config import SUBMIT_RATE_LIMITS, APPEAL_RATE_LIMITS, RATE_LIMIT_STORAGE
+from config import (
+    SUBMIT_RATE_LIMITS, APPEAL_RATE_LIMITS, RATE_LIMIT_STORAGE, MAX_WORD_COUNT,
+)
 
 app = Flask(__name__)
 db.init_db()
@@ -57,6 +59,17 @@ def submit():
         return jsonify({"error": "image_metadata submissions need 'metadata' "
                                  "and/or a 'text' description"}), 400
 
+    word_count = len(text.split())
+    if word_count > MAX_WORD_COUNT:
+        return jsonify({
+            "error": f"content exceeds the {MAX_WORD_COUNT}-word limit "
+                     f"({word_count} words submitted)",
+            "hint": "Submit a shorter excerpt; this service is tuned for short "
+                    "creative pieces.",
+            "word_count": word_count,
+            "max_words": MAX_WORD_COUNT,
+        }), 400
+
     result = pipeline.analyze(text, content_type=content_type, metadata=metadata)
 
     content_id = uuid.uuid4().hex
@@ -66,7 +79,7 @@ def submit():
         "content_id": content_id,
         "creator_id": creator_id,
         "content_type": content_type,
-        "text": text[:2000],
+        "text": text[:8000],
         "timestamp": db.now_iso(),
         "created_at": db.now_iso(),
         "attribution": result["attribution"],
@@ -74,6 +87,7 @@ def submit():
         "confidence": result["confidence"],
         "spread": result["spread"],
         "signal_scores": result["signal_scores"],
+        "n_sentences": result["n_sentences"],
         "status": "classified",
         "verified_human": bool(cert),
     }
@@ -90,6 +104,8 @@ def submit():
         "signals": result["signals"],
         "signal_scores": result["signal_scores"],
         "weights_used": result["weights_used"],
+        "n_sentences": result["n_sentences"],
+        "per_sentence": result["per_sentence"],
         "label": result["label"],
         "status": "classified",
     }

@@ -77,3 +77,73 @@ def classify_llm(text: str, content_kind: str = "prose") -> dict:
             "tells": [],
             "ok": False,
         }
+
+
+def _build_sentence_prompt(sentences: list) -> str:
+    numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(sentences))
+    return f"""Below are {len(sentences)} numbered sentences from a SINGLE piece of writing.
+For EACH sentence, estimate the probability (0.0 to 1.0) that it was AI-generated,
+judging it in the context of the whole piece.
+
+Calibration guide (per sentence):
+- 0.00-0.20 : clear human voice - personal, idiosyncratic, irregular.
+- 0.30-0.60 : ambiguous - could be either, or lightly edited AI.
+- 0.70-1.00 : strong AI signatures - generic hedging, uniform rhythm, empty
+              transitions, no personal stake.
+A formal or academic human sentence should NOT be pushed above 0.70 on tone alone.
+
+Return ONLY this JSON object. "scores" MUST contain EXACTLY {len(sentences)} floats,
+one per sentence, in order:
+{{"scores": [<float>, ...], "reasoning": "<one short sentence about the piece overall>"}}
+
+SENTENCES:
+{numbered}"""
+
+
+def classify_llm_sentences(sentences: list) -> dict:
+    """Score each sentence individually in ONE batched call, then average.
+
+    Returns {signal, score (the average), per_sentence (aligned list), reasoning,
+    ok}. Falls back to a single whole-text score (applied to every sentence) if the
+    batched call fails or returns an unusable array.
+    """
+    n = len(sentences)
+    if n == 0:
+        return {"signal": "llm", "score": 0.5, "per_sentence": [],
+                "reasoning": "no text", "ok": False}
+    try:
+        resp = _client.chat.completions.create(
+            model=LLM_MODEL,
+            messages=[
+                {"role": "system", "content": _SYSTEM},
+                {"role": "user", "content": _build_sentence_prompt(sentences)},
+            ],
+            temperature=0,
+            max_tokens=min(1500, 80 + 14 * n),
+            response_format={"type": "json_object"},
+        )
+        data = json.loads(resp.choices[0].message.content)
+        scores = [min(1.0, max(0.0, float(x))) for x in data.get("scores", [])]
+        if len(scores) != n:
+            # Do NOT positionally pad/truncate: if the model dropped or reordered a
+            # sentence, that would misalign scores with sentences and mislabel the
+            # per-sentence breakdown. Fall back to one honest whole-text score.
+            raise ValueError(f"expected {n} sentence scores, got {len(scores)}")
+        avg = sum(scores) / n
+        return {
+            "signal": "llm",
+            "score": round(avg, 3),
+            "per_sentence": [round(s, 3) for s in scores],
+            "reasoning": data.get("reasoning", ""),
+            "ok": True,
+        }
+    except Exception as e:
+        whole = classify_llm(" ".join(sentences))
+        return {
+            "signal": "llm",
+            "score": whole["score"],
+            "per_sentence": [whole["score"]] * n,
+            "reasoning": (f"per-sentence scoring unavailable "
+                          f"({type(e).__name__}); used one whole-text score"),
+            "ok": whole["ok"],
+        }

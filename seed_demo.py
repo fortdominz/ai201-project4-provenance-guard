@@ -54,8 +54,8 @@ def run():
             "timestamp": db.now_iso(), "created_at": db.now_iso(),
             "attribution": r["attribution"], "ai_probability": r["ai_probability"],
             "confidence": r["confidence"], "spread": r["spread"],
-            "signal_scores": r["signal_scores"], "status": "classified",
-            "verified_human": False,
+            "signal_scores": r["signal_scores"], "n_sentences": r["n_sentences"],
+            "status": "classified", "verified_human": False,
         }
         db.save_content(record)
         audit.log_submission(record)

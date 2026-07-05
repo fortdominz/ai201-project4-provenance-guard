@@ -48,26 +48,32 @@ curl -s -X POST http://127.0.0.1:5000/submit \
 ## Architecture overview — the path a submission takes
 
 1. **`POST /submit`** receives `{ text, creator_id }` and passes the **rate limiter**
-   (10/min; 100/day). Over the limit → `429`.
+   (10/min; 500/day) and a **1000-word size cap**. Over the limit → `429`; over the
+   word cap → `400`.
 2. It is assigned a unique **`content_id`** (the thread that ties a submission to any
    future appeal).
-3. The **detection pipeline** (`pipeline.py`) runs **three independent signals**, each
-   returning `p_ai` ∈ [0,1]: the **LLM classifier**, **stylometry**, and the **lexical
-   fingerprint**.
+3. The text is **split into sentences**. The **detection pipeline** (`pipeline.py`)
+   scores each sentence with the two per-sentence signals — the **LLM classifier**
+   (one batched call returning a score per sentence) and the **lexical fingerprint** —
+   and averages them, while **stylometry** scores the whole document. Three signal
+   scores result, each `p_ai` ∈ [0,1].
 4. **Confidence scoring** (`scoring.py`) combines them into one `p_ai`, a **verdict**
    (`likely_ai` / `uncertain` / `likely_human`), and a **confidence** in that verdict.
 5. **Label generation** (`labels.py`) turns the verdict + confidence into reader-facing
    text (one of three variants).
 6. The full decision is written to the **audit log** (`audit.py` → SQLite via `db.py`).
-7. The response returns `{ content_id, attribution, confidence, signals, label }`
-   (plus a `provenance` badge if the creator is verified).
+7. The response returns `{ content_id, attribution, confidence, signals, label,
+   n_sentences, per_sentence }` (plus a `provenance` badge if the creator is verified).
+   The **`per_sentence`** array shows each sentence's own score, so a reader can see
+   which sentences look most AI-like.
 
 An **appeal** re-enters at `POST /appeal`, is matched by `content_id`, flips the
 content to `under_review`, and is logged next to the original decision. Full diagram
 in [`planning.md` → Architecture](planning.md#architecture).
 
 ```
-/submit ─▶ [rate limit] ─▶ content_id ─▶ [LLM + stylometry + lexical]
+/submit ─▶ [rate limit + 1000-word cap] ─▶ content_id ─▶ split into sentences
+        ─▶ [per-sentence: LLM + lexical → averaged] + [document: stylometry]
         ─▶ combine → p_ai + verdict + confidence ─▶ label ─▶ audit log ─▶ response
 /appeal ─▶ find content_id ─▶ status=under_review ─▶ audit log ─▶ response
 ```
@@ -114,6 +120,28 @@ the most informative but most foolable signal, so it gets the largest share with
 majority; the two deterministic signals (0.55 together) can out-vote it when they
 strongly agree.
 
+### Sentence-level scoring
+
+Rather than scoring a submission as one blob, the pipeline **splits it into sentences,
+scores each sentence, and averages** — because AI-vs-human is rarely uniform across a
+piece (a human draft can contain one pasted AI sentence, and vice versa). This applies
+to the two signals where a single sentence is meaningful:
+
+- **LLM** — all sentences go up in **one batched call** that returns a score per
+  sentence (not one call per sentence, which on a 1000-word piece would be ~60 Groq
+  requests). The per-sentence scores are averaged into the LLM signal.
+- **Lexical** — each sentence is scored on word choice, then averaged.
+- **Stylometry stays document-level** — it measures sentence-length *variance across*
+  the piece, so a single sentence has nothing to vary. Averaging it per-sentence would
+  be meaningless, so it reads the whole text.
+
+The `/submit` response includes a **`per_sentence`** breakdown (each sentence's LLM,
+lexical, and combined score), so the most AI-looking sentences are visible — useful
+transparency for a reviewer. One honest side effect: averaging pulls each signal
+toward a neutral 0.5 (sentences with no tells score ~0.5), so the system is a little
+**more cautious** than whole-text scoring — which, given the false-positive priority,
+is a feature, not a bug.
+
 ---
 
 ## Confidence scoring
@@ -134,11 +162,11 @@ the math to produce it.
 | Condition | Verdict |
 |---|---|
 | signals disagree by > 0.45 *(3-signal path only)* | `uncertain` |
-| `p_ai ≥ 0.70` | `likely_ai` |
-| `p_ai ≤ 0.40` | `likely_human` |
-| 0.40 – 0.70 | `uncertain` |
+| `p_ai ≥ 0.75` | `likely_ai` |
+| `p_ai ≤ 0.35` | `likely_human` |
+| 0.35 – 0.75 | `uncertain` |
 
-It takes **strong** evidence (≥ 0.70) to call something AI, but only ≤ 0.40 to call
+It takes **strong** evidence (≥ 0.75) to call something AI, but only ≤ 0.35 to call
 it human. The wide middle resolves to "uncertain", erring toward **not accusing a
 human** — the costliest error on a writing platform.
 
@@ -150,27 +178,30 @@ checked the scores against intuition. Output of `python seed_demo.py`:
 ```
 CASE                      ATTRIBUTION       p_ai   conf  [llm / stylo / lexical]
 ------------------------------------------------------------------------------------
-CLEARLY AI                likely_ai        0.786  0.476   [0.85 / 0.68 / 0.80]
-CLEARLY HUMAN             likely_human     0.216  0.352   [0.10 / 0.48 / 0.11]
-BORDERLINE: formal human  uncertain        0.455  0.081   [0.40 / 0.50 / 0.50]
-BORDERLINE: edited AI     uncertain        0.534  0.049   [0.40 / 0.68 / 0.60]
+CLEARLY AI                likely_ai        0.776  0.441   [0.88 / 0.68 / 0.70]
+CLEARLY HUMAN             likely_human     0.305  0.257   [0.14 / 0.48 / 0.39]
+BORDERLINE: formal human  uncertain        0.478  0.043   [0.45 / 0.50 / 0.50]
+BORDERLINE: edited AI     uncertain        0.517  0.025   [0.40 / 0.68 / 0.53]
 ```
 
 The scores move meaningfully across inputs, and — critically — the **formal human is
-not falsely accused**: it lands `uncertain`, not `likely_ai`.
+not falsely accused**: it lands `uncertain`, not `likely_ai`. (The LLM signal is
+non-deterministic, so exact decimals drift a few points run-to-run; the *verdicts*
+are stable, which is what matters.)
 
 ### Two example submissions with noticeably different confidence
 
-- **Higher-confidence — `CLEARLY AI`:** all three signals agree high (0.85 / 0.68 /
-  0.80), `p_ai = 0.786`, **confidence 0.476** → label variant **Likely AI-generated**
-  (Moderate, 48%).
-- **Lower-confidence — `BORDERLINE: formal human`:** signals are near-neutral and mildly
-  split (0.40 / 0.50 / 0.50), `p_ai = 0.455`, **confidence 0.081** → label variant
-  **Attribution uncertain** (Low, 8%).
+- **Higher-confidence — `CLEARLY AI`:** signals (0.88 / 0.68 / 0.70), `p_ai = 0.776`,
+  **confidence 0.441** → label variant **Likely AI-generated** (Moderate, 44%).
+- **Lower-confidence — `BORDERLINE: formal human`:** signals near-neutral and mildly
+  split (0.45 / 0.50 / 0.50), `p_ai = 0.478`, **confidence 0.043** → label variant
+  **Attribution uncertain** (Low, 4%).
 
-The confidence does **not** inflate to 0.95 just because a case is "clearly AI" — the
-0.476 reflects that one signal (stylometry 0.68) was only moderate. That conservatism
-is intentional and is what makes the number trustworthy.
+The confidence does **not** inflate just because a case is "clearly AI" — the 0.441
+reflects that only the LLM is strongly AI (0.88), while stylometry (0.68) and the
+sentence-averaged lexical score (0.70) are moderate. Sentence-level averaging also
+pulls each signal toward the middle (sentences with no tells sit at a neutral 0.5),
+so the system stays deliberately cautious. That conservatism is intentional.
 
 ---
 
@@ -184,7 +215,7 @@ path (false positives are the costly error).
 | Variant | Exact text displayed |
 |---|---|
 | **High-confidence AI** (`likely_ai`) | `🤖 Likely AI-generated · {band} confidence ({pct}%)`<br>`Our automated analysis found patterns consistent with AI-generated writing. This is an estimate from multiple independent signals, not a certainty. If you wrote this yourself, you can appeal and a human reviewer will take a look.` |
-| **High-confidence human** (`likely_human`) | `✍️ Likely human-written · {band} confidence ({pct}%)`<br>`Our automated analysis found no strong signs of AI generation in this content. This is an estimate, not a guarantee of authorship.` |
+| **High-confidence human** (`likely_human`) | `✍️ Likely human-written · {band} confidence ({pct}%)`<br>`Content is {strength} to be human-written` — where `{strength}` is **"highly likely"** at ≥ 85% confidence, else **"likely"** |
 | **Uncertain** (`uncertain`) | `❓ Attribution uncertain · {band} confidence ({pct}%)`<br>`Our signals disagreed or were inconclusive, so we are NOT assigning an AI-or-human verdict. We would rather show this openly than risk mislabeling a real creator.` |
 
 Rendered examples (actual output of `labels.make_label`):
@@ -196,8 +227,10 @@ an estimate from multiple independent signals, not a certainty. If you wrote thi
 yourself, you can appeal and a human reviewer will take a look.
 
 ✍️ Likely human-written · High confidence (74%)
-Our automated analysis found no strong signs of AI generation in this content. This
-is an estimate, not a guarantee of authorship.
+Content is likely to be human-written
+
+✍️ Likely human-written · High confidence (90%)
+Content is highly likely to be human-written
 
 ❓ Attribution uncertain · Low confidence (8%)
 Our signals disagreed or were inconclusive, so we are NOT assigning an AI-or-human
@@ -233,7 +266,7 @@ Configured with Flask-Limiter (in-memory), per client IP:
 
 | Endpoint | Limit | Reasoning |
 |---|---|---|
-| `POST /submit` | **10 / minute; 100 / day** | A real creator submits a *handful* of pieces per session — even a prolific writer drafting, editing, and resubmitting a poem stays well under 10/min. 100/day covers heavy legitimate use while capping cost (**each submit is a paid Groq call**). An adversary scripting the endpoint — to reverse-engineer thresholds or flood the classifier — is throttled at 10/min per IP. |
+| `POST /submit` | **10 / minute; 500 / day** | A real creator submits a *handful* of pieces per session — even a prolific writer drafting, editing, and resubmitting a poem stays well under 10/min. 500/day covers heavy legitimate use (a busy multi-author platform account) while capping cost (**each submit is a paid Groq call**). An adversary scripting the endpoint — to reverse-engineer thresholds or flood the classifier — is throttled at 10/min per IP. |
 | `POST /appeal` | **5 / minute; 50 / day** | Appeals are rarer and more deliberate than submissions. A tighter cap deters someone spamming appeals to bury the human-review queue, without ever inconveniencing a genuine creator contesting one piece. |
 
 **Evidence** — 12 rapid `POST /submit` requests (limit 10/min):
@@ -255,6 +288,17 @@ Over-limit requests get a structured `429`:
 { "error": "rate limit exceeded", "detail": "10 per 1 minute", "hint": "..." }
 ```
 
+**Per-submission size cap.** Alongside the rate limits, `POST /submit` rejects any
+submission over **1000 words** (`MAX_WORD_COUNT` in `config.py`) with a `400`. The
+detector is tuned for short creative pieces, and an unbounded input would let one
+request burn a large number of Groq tokens — so this caps per-request cost and abuse:
+
+```json
+{ "error": "content exceeds the 1000-word limit (1420 words submitted)",
+  "hint": "Submit a shorter excerpt; this service is tuned for short creative pieces.",
+  "word_count": 1420, "max_words": 1000 }
+```
+
 ---
 
 ## Audit log
@@ -267,42 +311,45 @@ submission, and the appeal):
 ```json
 {
   "event": "submission",
-  "content_id": "a1cae9b3eea94421a8ab5f9a293832f6",
+  "content_id": "f429cf220a5c4e8e884feec7e55987be",
   "creator_id": "demo-ai",
-  "timestamp": "2026-07-03T05:38:24.291540+00:00",
+  "timestamp": "2026-07-05T17:01:07.335066+00:00",
   "attribution": "likely_ai",
-  "ai_probability": 0.786,
-  "confidence": 0.476,
-  "spread": 0.17,
-  "signal_scores": { "llm": 0.85, "stylometry": 0.68, "lexical": 0.8 },
+  "ai_probability": 0.776,
+  "confidence": 0.441,
+  "spread": 0.203,
+  "signal_scores": { "llm": 0.883, "stylometry": 0.68, "lexical": 0.7 },
+  "n_sentences": 3,
   "status": "classified"
 }
 {
   "event": "submission",
-  "content_id": "bf69881552f447bb8e0c931880abd952",
-  "creator_id": "demo-edited",
-  "timestamp": "2026-07-03T05:38:25.385987+00:00",
-  "attribution": "uncertain",
-  "ai_probability": 0.534,
-  "confidence": 0.049,
-  "spread": 0.28,
-  "signal_scores": { "llm": 0.4, "stylometry": 0.68, "lexical": 0.6 },
+  "content_id": "10b8769996d24016812a00dd4af30b04",
+  "creator_id": "demo-human",
+  "timestamp": "2026-07-05T17:01:07.813111+00:00",
+  "attribution": "likely_human",
+  "ai_probability": 0.305,
+  "confidence": 0.257,
+  "spread": 0.34,
+  "signal_scores": { "llm": 0.14, "stylometry": 0.48, "lexical": 0.392 },
+  "n_sentences": 5,
   "status": "classified"
 }
 {
   "event": "appeal",
-  "content_id": "dbaa92497eb8488a883eb4c1f0955140",
+  "content_id": "e504a94b6dcc47f9921455af395cb8ff",
   "creator_id": "demo-formal",
-  "timestamp": "2026-07-03T05:38:25.436348+00:00",
+  "timestamp": "2026-07-05T17:01:08.620098+00:00",
   "status": "under_review",
   "original_attribution": "uncertain",
-  "original_confidence": 0.081,
+  "original_confidence": 0.043,
   "appeal_reasoning": "I wrote this myself for an economics class. I am a non-native English speaker and my academic style reads more formal than casual writing."
 }
 ```
 
-Each decision logs the **individual signal scores**, the combined **confidence**, the
-verdict, and (for appeals) the original decision + reasoning — satisfying the "confidence
+Each decision logs the **individual signal scores** (each an average of its per-
+sentence scores), the combined **confidence**, the **sentence count**, the verdict,
+and (for appeals) the original decision + reasoning — satisfying the "confidence
 score, signals used, and any appeals" requirement.
 
 ---
@@ -339,9 +386,9 @@ rates. Live sample:
   "appeals_filed": 1,
   "appeal_rate": 0.25,
   "under_review": 1,
-  "avg_confidence": 0.239,
-  "avg_ai_probability": 0.498,
-  "avg_signal_spread": 0.233,
+  "avg_confidence": 0.192,
+  "avg_ai_probability": 0.53,
+  "avg_signal_spread": 0.218,
   "verified_creators": 0
 }
 ```
@@ -372,6 +419,11 @@ metadata → `likely_human`.
   the features these signals read as "AI".
 - **Short text** (a haiku, a one-line caption) gives stylometry too little to work with;
   it abstains at 0.5, leaving a weak LLM read to dominate.
+- **Crude sentence splitting.** The splitter breaks on `.?!` + whitespace, so
+  abbreviations ("Dr.", "e.g.") and decimals ("3.14") over-split into fragments that
+  then get scored as their own "sentences." It is fine for ordinary prose but
+  mis-segments citation-heavy or technical writing, which skews the per-sentence
+  average. A real deployment would use a proper sentence tokenizer.
 - **Adversarial evasion:** a user who knows the lexical list can trivially add slang to
   lower the score. AI detection is an unsolved problem; this system is designed to be
   *honest about uncertainty and appealable*, not unbeatable.
@@ -382,7 +434,7 @@ metadata → `likely_human`.
 
 - **How the spec helped:** writing the three label variants and the exact thresholds in
   `planning.md` *before* coding meant the scoring function had a concrete target. When I
-  generated `scoring.py`, I could diff it against the spec's 0.70 / 0.40 / 0.45 numbers
+  generated `scoring.py`, I could diff it against the spec's 0.75 / 0.35 / 0.45 numbers
   and catch drift immediately, instead of discovering a vague scoring rule at demo time.
 - **How the implementation diverged:** the spec's disagreement→`uncertain` rule was
   written for the general case. Once the multi-modal path existed, applying it there was
@@ -399,7 +451,7 @@ This project was scaffolded with an AI coding assistant, spec-first (see
 `planning.md` → AI Tool Plan). Specific instances:
 
 1. **Scoring function.** I directed the AI to implement confidence scoring from my
-   uncertainty spec (weighted mean + `directional × agreement`, thresholds 0.70/0.40/
+   uncertainty spec (weighted mean + `directional × agreement`, thresholds 0.75/0.35/
    0.45). The first version applied the disagreement→`uncertain` override to *every*
    path; I overrode it so the rule fires **only when ≥ 3 signals are present**, which
    fixed the multi-modal false-"uncertain" on clearly-AI images.
