@@ -227,6 +227,13 @@ def dashboard():
     return render_template("dashboard.html")
 
 
+@app.route("/try", methods=["GET"])
+def try_page():
+    # A tiny browser UI over POST /submit: paste text, see the verdict + label +
+    # per-sentence breakdown. For demos/convenience; the API is the real product.
+    return render_template("try.html")
+
+
 # --- index -------------------------------------------------------------------
 @app.route("/", methods=["GET"])
 def index():
@@ -242,6 +249,7 @@ def index():
             "GET /creator/<id>/certificate": "certificate status (stretch)",
             "GET /analytics": "detection metrics (stretch)",
             "GET /dashboard": "analytics dashboard (stretch)",
+            "GET /try": "browser tester — paste text, see the verdict",
         },
     }), 200
 

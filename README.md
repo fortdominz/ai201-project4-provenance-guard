@@ -41,7 +41,27 @@ curl -s -X POST http://127.0.0.1:5000/submit \
 | `GET /log` | Recent structured audit entries. |
 | `POST /verify/request` · `POST /verify/submit` | Earn a "Verified Human Creator" certificate *(stretch)*. |
 | `GET /creator/<id>/certificate` | Look up a creator's certificate *(stretch)*. |
-| `GET /analytics` · `GET /dashboard` | Detection metrics as JSON / HTML *(stretch)*. |
+| `GET /analytics` | Detection metrics as JSON *(stretch)*. |
+| `GET /dashboard` | Analytics dashboard, HTML *(stretch)*. |
+| `GET /try` | Browser tester — paste text, see the verdict. |
+
+---
+
+## Try it in the browser (no curl needed)
+
+Provenance Guard is an API-first backend — a real platform would build its own UI on
+top of it. Two lightweight browser views are bundled so **anyone can test it directly**.
+Start the server (`python app.py`), then open these URLs:
+
+| Open in your browser | What it's for |
+|---|---|
+| **`http://127.0.0.1:5000/try`** | **The tester.** Paste any writing, click **Analyze** (or press `Ctrl+Enter`), and see the transparency label, confidence, the three signal scores, and a **per-sentence breakdown** — each sentence colour-coded by how AI-like it reads. This is the quickest way to evaluate an entry, no terminal required. |
+| **`http://127.0.0.1:5000/dashboard`** | **The analytics view.** Live detection patterns from `GET /analytics`: the attribution mix, appeal rate, verified-creator count, and scoring-health gauges (avg confidence / AI probability / appeal rate). Read-only — it visualizes the audit log, it does not take input. |
+| `http://127.0.0.1:5000/log` | The raw structured audit log (JSON) — every decision on record. |
+
+> Both pages are thin clients of the same API: `/try` simply `POST`s your text to
+> `/submit` and renders the JSON response; `/dashboard` reads `/analytics`. The API is
+> the real product — these views just make it easy to see it working.
 
 ---
 
