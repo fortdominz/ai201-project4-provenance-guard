@@ -8,6 +8,8 @@ language transparency label, and gives creators a way to appeal a bad call.
 
 Built for AI201 Project 4. Design rationale lives in [`planning.md`](planning.md).
 
+**🎥 Walkthrough:** [2-minute demo video (Loom)](https://www.loom.com/share/3cfc67cc90be497fbafc23a32f7d96df)
+
 ---
 
 ## Quick start
@@ -49,19 +51,32 @@ curl -s -X POST http://127.0.0.1:5000/submit \
 
 ## Try it in the browser (no curl needed)
 
-Provenance Guard is an API-first backend — a real platform would build its own UI on
-top of it. Two lightweight browser views are bundled so **anyone can test it directly**.
-Start the server (`python app.py`), then open these URLs:
+Provenance Guard is an API-first backend — a real platform would build its own UI on top
+of it. Two bundled browser pages let **anyone test it directly**. Start the server
+(`python app.py`), then open either page. **They cross-link in the top-right corner, so
+you can jump between them in one click.**
 
-| Open in your browser | What it's for |
-|---|---|
-| **`http://127.0.0.1:5000/try`** | **The tester.** Paste any writing, click **Analyze** (or press `Ctrl+Enter`), and see the transparency label, confidence, the three signal scores, and a **per-sentence breakdown** — each sentence colour-coded by how AI-like it reads. This is the quickest way to evaluate an entry, no terminal required. |
-| **`http://127.0.0.1:5000/dashboard`** | **The analytics view.** Live detection patterns from `GET /analytics`: the attribution mix, appeal rate, verified-creator count, and scoring-health gauges (avg confidence / AI probability / appeal rate). Read-only — it visualizes the audit log, it does not take input. |
-| `http://127.0.0.1:5000/log` | The raw structured audit log (JSON) — every decision on record. |
+### 🧪 The Tester — `http://127.0.0.1:5000/try`
+**Use this to evaluate a piece of writing.** Paste any text, click **Analyze** (or
+`Ctrl+Enter`), and you get the transparency label, the confidence + AI probability, the
+three signal scores, and a **per-sentence breakdown** (each sentence colour-coded by how
+AI-like it reads). You can also **appeal** a result right here — click *Appeal this
+classification*, give a reason, and its status flips to *under review*.
+➡️ **To reach the analytics, click “← Dashboard” (top-right).**
 
-> Both pages are thin clients of the same API: `/try` simply `POST`s your text to
-> `/submit` and renders the JSON response; `/dashboard` reads `/analytics`. The API is
-> the real product — these views just make it easy to see it working.
+### 📊 The Dashboard — `http://127.0.0.1:5000/dashboard`
+**Use this to see the big picture.** A read-only analytics view of everything the system
+has decided: the attribution mix, appeal rate, verified-creator count, and scoring-health
+gauges (avg confidence / AI probability / appeal rate), live from `GET /analytics`. It
+visualizes the audit log — it does **not** take input.
+➡️ **To evaluate your own text, click “Try the detector” (top-right).**
+
+### 🧾 Raw audit log — `http://127.0.0.1:5000/log`
+The structured audit log as JSON — every decision on record.
+
+> All three are thin clients of the same API: `/try` `POST`s your text to `/submit`;
+> `/dashboard` and `/log` read `/analytics` and the audit log. The API is the real
+> product — these pages just make it easy to see it working.
 
 ---
 
